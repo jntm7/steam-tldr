@@ -29,6 +29,11 @@ const imageUrl = new URL(image, Astro.site);
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Quantico:ital,wght@0,400;0,700;1,400;1,700&display=swap" rel="stylesheet" />
 <script is:inline>
-  try { document.documentElement.dataset.theme = localStorage.getItem("steamtldr_theme") || "system"; }
-  catch { document.documentElement.dataset.theme = "system"; }
+  (() => {
+    const saved = (key) => { try { return localStorage.getItem(`steamtldr_${key}`); } catch { return null; } };
+    const root = document.documentElement;
+    root.dataset.theme = saved("theme") || "system";
+    root.dataset.text = saved("text") || "default";
+    root.dataset.motion = saved("motion") || (matchMedia("(prefers-reduced-motion: reduce)").matches ? "off" : "on");
+  })();
 </script>

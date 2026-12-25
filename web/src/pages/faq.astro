@@ -69,6 +69,7 @@ const dots = [
       <li>A clause keeps its review's thumb unless the tone model strongly disagrees (see Tone).</li>
       <li>{capitalize(s.problem_themes.join(" and "))} are always complaints.</li>
       <li>Shares are weighted to match Steam's real score, so "23%" means about 23% of all the game's reviews.</li>
+      <li>Recent complaints are compared with older reviews of similar length, because longer reviews mention more themes. A change only counts when it is bigger than chance could explain.</li>
     </ul>
     <div class="theme-matrix" role="list" aria-label="Themes and their keywords">
       {Object.entries(s.themes).map(([theme, words]) => {
@@ -87,7 +88,7 @@ const dots = [
 
   <section class="panel" id="judging-tone" data-reveal>
     <h2><Brain color={PRAISE_COLOR} />Tone</h2>
-    <p>A simple model scores each clause from 0 (negative) to 1 (positive).<br />It learned from about 2 million reviews from 500 games, using each review's thumb as the answer.</p>
+    <p>A simple model scores each clause from 0 (negative) to 1 (positive).<br />It learned from about 2.9 million reviews from 800 games, using each review's thumb as the answer.</p>
     <Equation
       op="→"
       wide
@@ -113,7 +114,7 @@ const dots = [
     <p class="eq-intro">Tested on 3 games it never saw (Helldivers 2, Cities: Skylines II, Hollow Knight: Silksong):</p>
     <div class="stats tone-results">
       <div><div class="cell-label">Right overall</div><div class="cell-stat">92%</div></div>
-      <div><div class="cell-label">Negative reviews caught</div><div class="cell-stat">94%</div></div>
+      <div><div class="cell-label">Negative reviews caught</div><div class="cell-stat">95%</div></div>
       <div><div class="cell-label">Called negative and was</div><div class="cell-stat">89%</div></div>
     </div>
     <ul>
@@ -152,6 +153,23 @@ const dots = [
         <EventExample appid={553850} label="2024-08" kind="drop" title="Example: Helldivers 2, Aug 2024" />
       </div>
     </div>
+    {s.comeback_gain && (
+      <Fragment>
+        <h3 id="comebacks">Comebacks</h3>
+        <p>
+          A game counts as a comeback when its score climbs out of a low that lasted and stays up. The low is its first {s.comeback_launch_months} months together, or the middle score of any {s.comeback_months} months in a row, so a single review bomb never counts.
+        </p>
+        <Equation
+          label="Comeback"
+          op="and"
+          terms={[
+            [`Under ${s.comeback_low_max}%`, "positive at the low"],
+            [`${s.comeback_now_min}%+`, `positive over the last ${s.comeback_months} months`],
+            [`${s.comeback_gain} pts`, "higher than the low, at least"],
+          ]}
+        />
+      </Fragment>
+    )}
     <h3 id="event-reasons">Why an event happened</h3>
     <p>Each event gets a short reason, written by AI and checked by code, like the TL;DR.</p>
     <ul>

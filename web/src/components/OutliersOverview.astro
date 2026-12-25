@@ -99,7 +99,7 @@ const yearMax = Math.max(...perYear.map((row) => row.total));
         <em style={`color: ${KIND_COLORS[worst.kind]}`}>▼ {worst.dropPoints.toFixed(0)} pts</em>
       </div>
       <div class="ov-spot-head">
-        {worst.thumb && <img src={worst.thumb} alt="" width="220" height="103" loading="lazy" />}
+        {worst.thumb && <img src={worst.thumb} alt="" width="220" height="103" loading="eager" />}
         <div><strong>{worst.game}</strong><span>{worst.when}</span></div>
       </div>
       <div class="ov-spot-body">
@@ -121,7 +121,7 @@ const yearMax = Math.max(...perYear.map((row) => row.total));
         <em style={`color: ${KIND_COLORS[biggest.kind]}`}>+{formatCount(biggest.extraNegatives)}</em>
       </div>
       <div class="ov-spot-head">
-        {biggest.thumb && <img src={biggest.thumb} alt="" width="220" height="103" loading="lazy" />}
+        {biggest.thumb && <img src={biggest.thumb} alt="" width="220" height="103" loading="eager" />}
         <div><strong>{biggest.game}</strong><span>{biggest.when}</span></div>
       </div>
       <div class="ov-spot-body">

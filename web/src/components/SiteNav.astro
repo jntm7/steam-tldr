@@ -1,55 +1,49 @@
 ---
-import ThemeSwitch from "./ThemeSwitch.astro";
+import { Menu, X } from "lucide-react";
+import SiteSettings from "./SiteSettings.astro";
 import SearchPalette from "./SearchPalette.jsx";
 import { PAGES, isCurrent, pagePath } from "../lib/nav.js";
 
 const here = pagePath(Astro.url);
-
-// Dev-only refresh button
-const DevRefresh = import.meta.env.DEV ? (await import("./DevRefresh.astro")).default : null;
-const gameId = here.match(/^\/game\/(\d+)\/$/)?.[1];
 ---
 
 <header class="site-nav">
-  <div class="site-brand">
-    <a class="site-logo nav-pill" href="/"><img src="/logo.svg" alt="SteamTLDR" width="264" height="64" /></a>
-    {DevRefresh && <div class="nav-pill dev-dock"><DevRefresh appid={gameId} /></div>}
-  </div>
-  <div class="nav-center">
-    <div class="nav-pill site-bar">
+  <div class="nav-bar">
+    <a class="site-logo" href="/"><img src="/logo.svg" alt="SteamTLDR" width="264" height="64" /></a>
+    <div class="nav-menu" id="nav-menu">
       <nav class="site-links" aria-label="Pages">
         {PAGES.map(([href, label, Icon]) => (
           <a href={href} aria-current={isCurrent(here, href) ? "page" : undefined}><Icon aria-hidden="true" /><span>{label}</span></a>
         ))}
       </nav>
+      <SiteSettings />
     </div>
-    <div class="nav-pill site-search"><SearchPalette client:load /></div>
-  </div>
-  <div class="site-end">
-    <div class="nav-pill site-theme"><ThemeSwitch size={16} /></div>
+    <div class="site-search"><SearchPalette client:load /></div>
+    <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-menu" aria-label="Menu">
+      <Menu className="icon-open" aria-hidden="true" /><X className="icon-close" aria-hidden="true" />
+    </button>
   </div>
 </header>
 
 <script>
-  // Solid pills once scrolled
+  // More solid once scrolled
   const nav = document.querySelector(".site-nav");
   const onScroll = () => nav.classList.toggle("scrolled", scrollY > 24);
   addEventListener("scroll", onScroll, { passive: true });
   onScroll();
 
-  // Text width up to the nav bar, full width on phones
-  const sizeText = () => {
-    const center = document.querySelector(".nav-center");
-    const content = document.querySelector(".page-content");
-    if (!center || !content) return;
-    if (matchMedia("(max-width: 760px)").matches) {
-      document.documentElement.style.removeProperty("--text-max");
-      return;
-    }
-    const width = center.getBoundingClientRect().right - content.getBoundingClientRect().left;
-    document.documentElement.style.setProperty("--text-max", `${Math.max(width, 320).toFixed(0)}px`);
+  // Narrow screens: the menu button opens the links, and Escape or a tap elsewhere closes them
+  const toggle = nav.querySelector(".nav-toggle");
+  const menu = nav.querySelector(".nav-menu");
+  const setOpen = (open) => {
+    menu.classList.toggle("open", open);
+    toggle.setAttribute("aria-expanded", String(open));
   };
-  sizeText();
-  addEventListener("resize", sizeText);
-  addEventListener("load", sizeText);
+  toggle.addEventListener("click", () => setOpen(toggle.getAttribute("aria-expanded") !== "true"));
+  addEventListener("click", (event) => { if (!nav.contains(event.target)) setOpen(false); });
+  addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || toggle.getAttribute("aria-expanded") !== "true") return;
+    setOpen(false);
+    toggle.focus();
+  });
 </script>

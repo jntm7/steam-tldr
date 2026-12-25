@@ -1,5 +1,7 @@
 <script>
-  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  import { MOTION_EVENT, motionOff } from "../lib/motion.js";
+
+  const calm = motionOff();
 
   // Number with thousands separators
   const format = (value) => Math.round(value).toLocaleString("en");
@@ -9,7 +11,7 @@
     const target = Number(element.dataset.count);
     const start = performance.now();
     const step = () => {
-      const t = Math.min(1, (performance.now() - start) / 1200);
+      const t = motionOff() ? 1 : Math.min(1, (performance.now() - start) / 1200);
       element.textContent = format(target * (1 - (1 - t) ** 3));
       if (t < 1) setTimeout(step, 16);
     };
@@ -50,7 +52,16 @@
       element.style.transform = `translate3d(0, ${((1 - amount) * rise).toFixed(1)}px, 0)`;
     };
     const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+    // Animations switched off in the settings: show everything where it belongs
+    const settle = () => {
+      if (backdrop) backdrop.style.transform = "";
+      for (const { panel, heading, items } of sections) {
+        for (const element of [heading, ...items]) if (element) element.style.opacity = element.style.transform = "";
+        panel.classList.add("bars-go");
+      }
+    };
     const update = () => {
+      if (motionOff()) return settle();
       const height = innerHeight;
       if (backdrop) backdrop.style.transform = `translate3d(0, ${Math.min(scrollY * 0.3, 190)}px, 0)`;
       for (const { panel, heading, items } of sections) {
@@ -63,6 +74,7 @@
     // Run on the scroll event itself: it keeps working where animation frames are paused (background or embedded panes)
     addEventListener("scroll", update, { passive: true });
     addEventListener("resize", update);
+    addEventListener(MOTION_EVENT, update);
     update();
   }
 </script>

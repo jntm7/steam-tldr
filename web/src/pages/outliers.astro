@@ -1,17 +1,19 @@
 ---
-import { ArrowRight, CalendarX, ChartLine, Database, Layers, LayoutDashboard, Lightbulb, List } from "lucide-react";
+import { ArrowRight, CalendarX, ChartLine, Database, Layers, LayoutDashboard, Lightbulb, List, TrendingUp } from "lucide-react";
 import { KIND_COLORS } from "../components/EventList.jsx";
 import Page from "../layouts/Page.astro";
 import EventList from "../components/EventList.jsx";
 import EventTimeline from "../components/EventTimeline.jsx";
 import Equation from "../components/Equation.astro";
+import Comebacks from "../components/Comebacks.astro";
 import OutliersOverview from "../components/OutliersOverview.astro";
 import { games, settings } from "../lib/data.js";
-import { flaggedEvents } from "../lib/events.js";
+import { comebackGames, flaggedEvents } from "../lib/events.js";
 import { COMPLAINT_COLOR, PRAISE_COLOR, formatCount } from "../lib/games.js";
 
 const s = settings;
 const events = await flaggedEvents();
+const comebacks = await comebackGames();
 const surges = events.filter((event) => event.kind === "Negative surge").length;
 
 // Page outline as (anchor, heading), matching the headings below
@@ -19,12 +21,13 @@ const dots = [
   ["overview", "Overview"],
   ["event-list", "Events"],
   ["when-they-happened", "Timeline"],
+  comebacks.length > 0 && ["comebacks", "Comebacks"],
   ["how-its-detected", "Detection"],
-];
+].filter(Boolean);
 ---
 
 <Page title="Outliers" kicker="Outliers" dots={dots}
-  lede="Months when a game got a surge of negative reviews or its score dropped sharply, across every game analyzed.">
+  lede="Months when a game got a surge of negative reviews or its score dropped sharply, and the games that won players back.">
   <Fragment slot="heading">Review bombs and <em class="accent-word bad">score drops</em></Fragment>
 
   {events.length === 0 ? (
@@ -51,6 +54,14 @@ const dots = [
     </>
   )}
 
+  {comebacks.length > 0 && (
+    <section class="panel" id="comebacks" data-reveal>
+      <h2><TrendingUp color={PRAISE_COLOR} />Comebacks</h2>
+      <p class="caption">Games that climbed out of a rough launch or a long slump and stayed up, biggest rise first</p>
+      <Comebacks rows={comebacks} />
+    </section>
+  )}
+
   <section class="panel" id="how-its-detected" data-reveal>
     <h2><Lightbulb color={PRAISE_COLOR} />Detection</h2>
     <p class="caption">Each month is compared with the game's usual: the median of its previous {s.flag_lookback_months} months</p>
@@ -73,6 +84,18 @@ const dots = [
         [`${s.drop_score_points} pts`, "below the usual score, at least"],
       ]}
     />
+    {comebacks.length > 0 && (
+      <Equation
+        label="Comeback"
+        color={PRAISE_COLOR}
+        note={`The low is the first ${s.comeback_launch_months} months together, or the middle score of any ${s.comeback_months} months in a row, so one review bomb never counts. ${comebacks.length} games in the library.`}
+        terms={[
+          [`Under ${s.comeback_low_max}%`, "positive at the low"],
+          [`${s.comeback_now_min}%+`, `positive over the last ${s.comeback_months} months`],
+          [`${s.comeback_gain} pts`, "higher than the low, at least"],
+        ]}
+      />
+    )}
     <ul class="detect-notes">
       <li><CalendarX /><span><b>Launch months are skipped.</b> Needs 3 earlier months to compare.</span></li>
       <li><Layers /><span><b>Runs count once.</b> Back-to-back months merge.</span></li>

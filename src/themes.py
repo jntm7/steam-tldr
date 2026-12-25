@@ -45,6 +45,9 @@ THEMES = {
 # Themes that only ever count as complaints
 PROBLEM_THEMES = {"bugs & crashes", "cheaters"}
 
+# Word counts where each review length group starts, used to compare samples fairly (longer reviews mention more themes)
+LENGTH_GROUPS = [0, 10, 20, 40, 80, 160, float("inf")]
+
 # Clause scores that flip a clause away from its review's thumbs up or down
 FLIP_TO_COMPLAINT = 0.4
 FLIP_TO_PRAISE = 0.8
@@ -77,11 +80,34 @@ def theme_mentions(reviews: pd.DataFrame) -> pd.DataFrame:
                              "theme": theme, "clause": clause})
     return pd.DataFrame(rows, columns=["recommendationid", "voted_up", "theme", "clause"])
 
-# Weight reviews so the sample's positive share matches Steam's real one
-def review_weights(reviews: pd.DataFrame, positive_share: float) -> pd.Series:
+# Which length group each review falls in, by word count
+def length_groups(reviews: pd.DataFrame) -> pd.Series:
+    return pd.cut(reviews["review"].str.split().str.len(), LENGTH_GROUPS, right=False, labels=False)
+
+# Weights that give a sample the same mix of review lengths as another one, within thumbs up and thumbs down
+def length_weights(reviews: pd.DataFrame, like: pd.DataFrame) -> pd.Series:
+    weights = pd.Series(1.0, index=reviews.index)
+    groups, like_groups = length_groups(reviews), length_groups(like)
+    for voted_up in (True, False):
+        side = reviews["voted_up"] == voted_up
+        target = like_groups[like["voted_up"] == voted_up]
+        target = (target if len(target) else like_groups).value_counts(normalize=True)
+        factors = groups[side].map(target).fillna(0) / groups[side].map(groups[side].value_counts(normalize=True))
+        if factors.sum() > 0:
+            weights[side] = factors / factors.mean()
+    return weights
+
+# Weight reviews so the sample's positive share matches Steam's real one, and its review lengths match another sample if given
+def review_weights(reviews: pd.DataFrame, positive_share: float, like: pd.DataFrame | None = None) -> pd.Series:
     sample_share = reviews["voted_up"].mean()
     weights = reviews["voted_up"].map({True: positive_share / sample_share, False: (1 - positive_share) / (1 - sample_share)})
+    if like is not None:
+        weights = weights * length_weights(reviews, like)
     return pd.Series(weights.to_numpy(), index=reviews["recommendationid"])
+
+# How many equally weighted reviews a weighted sample is worth, for margins of error
+def effective_size(weights: pd.Series) -> float:
+    return weights.sum() ** 2 / (weights ** 2).sum()
 
 # Decide whether each mention is praise, starting from its review's label
 def score_mentions(mentions: pd.DataFrame, model: Pipeline) -> pd.DataFrame:
@@ -91,23 +117,24 @@ def score_mentions(mentions: pd.DataFrame, model: Pipeline) -> pd.DataFrame:
     positive = (mentions["voted_up"] & ~flip_to_complaint) | flip_to_praise
     return mentions.assign(prob_positive=prob, positive=positive & ~mentions["theme"].isin(PROBLEM_THEMES))
 
-# Score each mention and summarize praise and complaints per theme
-def summarize_themes(reviews: pd.DataFrame, model: Pipeline, positive_share: float) -> tuple[pd.DataFrame, pd.DataFrame]:
-    mentions = score_mentions(theme_mentions(reviews), model)
-    weights = review_weights(reviews, positive_share)
-
+# Weighted share of reviews that praise and complain about each theme
+def theme_shares(mentions: pd.DataFrame, weights: pd.Series) -> pd.DataFrame:
     per_review = mentions.groupby(["theme", "recommendationid"])["positive"].agg(
         praised="any", complained=lambda s: (~s).any()
     ).reset_index()
     per_review["weight"] = per_review["recommendationid"].map(weights)
     total_weight = weights.sum()
 
-    summary = per_review.groupby("theme").apply(lambda g: pd.Series({
+    return per_review.groupby("theme").apply(lambda g: pd.Series({
         "reviews": len(g),
         "praise_pct": 100 * (g["weight"] * g["praised"]).sum() / total_weight,
         "complaint_pct": 100 * (g["weight"] * g["complained"]).sum() / total_weight,
     }), include_groups=False)
-    return summary, mentions
+
+# Score each mention and summarize praise and complaints per theme
+def summarize_themes(reviews: pd.DataFrame, model: Pipeline, positive_share: float) -> tuple[pd.DataFrame, pd.DataFrame]:
+    mentions = score_mentions(theme_mentions(reviews), model)
+    return theme_shares(mentions, review_weights(reviews, positive_share)), mentions
 
 # Print the top praised and complained-about themes for one game
 def main() -> None:

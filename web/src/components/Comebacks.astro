@@ -1,0 +1,27 @@
+---
+import { ChevronDown } from "lucide-react";
+import { PRAISE_COLOR, formatCount, gameHref } from "../lib/games.js";
+
+// Games that recovered, biggest rise first: the top ones as rows like the event list, the rest folded
+const { rows } = Astro.props;
+const SHOWN = 8;
+const groups = [rows.slice(0, SHOWN), rows.slice(SHOWN)];
+---
+
+{groups.map((group, i) => {
+  if (group.length === 0) return null;
+  const list = (
+    <div class="event-list">
+      {group.map((row) => (
+        <a class="event-row" href={gameHref(row.appid)}>
+          {row.thumb ? <img src={row.thumb} alt="" width="220" height="103" loading="lazy" decoding="async" /> : <div class="row-empty"></div>}
+          <span class="row-name">{row.game}<small>{row.when} · up since {row.since}</small></span>
+          <span class="event-extra"><span>{formatCount(row.reviews)} recent reviews</span></span>
+          <span class="event-score" title={`Positive reviews: ${Math.round(row.low)}% at the low, ${Math.round(row.now)}% over the last months`}>{Math.round(row.low)}% → {Math.round(row.now)}%</span>
+          <span class="event-drop" style={`color: ${PRAISE_COLOR}`}>▲ {Math.round(row.gain)} pts</span>
+        </a>
+      ))}
+    </div>
+  );
+  return i === 0 ? list : <details class="comebacks-more"><summary>{group.length} more comebacks<ChevronDown size={16} /></summary>{list}</details>;
+})}

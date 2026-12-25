@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timezone
 import pandas as pd
 from fetch import cache_paths
@@ -321,13 +322,18 @@ def main() -> None:
     parser.add_argument("--force", action="store_true", help="explain again even when the facts have not changed")
     parser.add_argument("--prompt", action="store_true", help="print the prompts and stop, without calling the model")
     parser.add_argument("--limit", type=int, help="stop after asking the model about this many events")
+    parser.add_argument("--workers", type=int, default=1, help="how many games to explain at the same time (default: 1)")
     args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
 
     paths = [EXPORT_DIR / f"{appid}.json" for appid in args.appids] or sorted(p for p in EXPORT_DIR.glob("*.json") if p.stem.isdigit())
-    asked = written = failed = unreachable = 0
+    todo = []
+    asked = 0
     for path in paths:
         data, appid = json.loads(path.read_text()), int(path.stem)
-        kept, changed = current_reasons(data), False
+        kept = current_reasons(data)
+        pending = []
         for event in events_of(data):
             label = f"{data['name']}, {event['start_label']}"
             if args.only and event["start_label"] != args.only:
@@ -341,15 +347,36 @@ def main() -> None:
             if args.limit is not None and asked >= args.limit:
                 break
             asked += 1
+            pending.append(event)
+        if not args.prompt and (pending or len(kept) != len(data.get(REASONS_FIELD) or [])):
+            todo.append((path, appid, data, kept, pending))
+
+    if args.prompt:
+        return
+
+    def run_game(appid, data, events):
+        results = []
+        for event in events:
             try:
                 record, errors = explain_event(appid, data, event)
+                results.append((event, record, errors, None))
             except ModelError as error:
+                results.append((event, None, [], error))
+        return results
+
+    def record_game(path, data, kept, results):
+        nonlocal written, failed, unreachable
+        changed = False
+        stopped = False
+        for event, record, errors, model_error in results:
+            label = f"{data['name']}, {event['start_label']}"
+            if model_error is not None:
                 failed += 1
                 unreachable += 1
-                print(f"{label}: the model could not be reached ({error}), left as it was")
+                print(f"{label}: the model could not be reached ({model_error}), left as it was")
                 if unreachable >= MAX_UNREACHABLE_IN_A_ROW:
-                    print(f"Stopping: the model could not be reached {unreachable} times in a row, probably a rate limit")
-                    return
+                    stopped = True
+                    break
                 continue
             unreachable = 0
             if record is None:
@@ -362,8 +389,25 @@ def main() -> None:
         if changed or len(kept) != len(data.get(REASONS_FIELD) or []):
             data[REASONS_FIELD] = sorted(kept.values(), key=lambda record: record["start"])
             path.write_text(json.dumps(data, separators=(",", ":")))
-    if not args.prompt:
-        print(f"Explained {written}, failed {failed} (model {model_name()})")
+        return stopped
+
+    written = failed = unreachable = 0
+    if args.workers == 1:
+        for path, appid, data, kept, pending in todo:
+            if record_game(path, data, kept, run_game(appid, data, pending)):
+                print(f"Stopping: the model could not be reached {unreachable} times in a row, probably a rate limit")
+                return
+    else:
+        with ThreadPoolExecutor(max_workers=args.workers) as pool:
+            futures = {pool.submit(run_game, appid, data, pending): (path, data, kept) for path, appid, data, kept, pending in todo}
+            for future in as_completed(futures):
+                path, data, kept = futures[future]
+                if record_game(path, data, kept, future.result()):
+                    for pending_future in futures:
+                        pending_future.cancel()
+                    print(f"Stopping: the model could not be reached {unreachable} times in a row, probably a rate limit")
+                    return
+    print(f"Explained {written}, failed {failed} (model {model_name()})")
 
 # Entry point
 if __name__ == "__main__":

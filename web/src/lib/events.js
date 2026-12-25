@@ -1,5 +1,5 @@
 import { games, summaries } from "./data.js";
-import { gameName, monthRange, tableRows } from "./games.js";
+import { gameName, monthName, monthRange, tableRows } from "./games.js";
 import { withImages } from "./images.js";
 
 // Build-time only, like data.js: every flagged event across the games, a run of consecutive flagged months counted once
@@ -52,4 +52,25 @@ export async function flaggedEvents() {
     }
   }
   return events;
+}
+
+// Every game whose score climbed out of a lasting low (find_comeback in src/summarize.py), biggest rise first
+export async function comebackGames() {
+  const byAppid = Object.fromEntries(games.map((game) => [game.appid, game]));
+  const found = summaries.filter((summary) => summary.comeback && byAppid[summary.appid]);
+  const rows = await Promise.all(found.map(async ({ appid, comeback }) => {
+    const { thumb } = await withImages(byAppid[appid]);
+    return {
+      appid,
+      game: gameName(byAppid[appid]),
+      thumb,
+      low: comeback.low_pct,
+      now: comeback.now_pct,
+      gain: comeback.now_pct - comeback.low_pct,
+      when: `${comeback.at_launch ? "Launch" : "Low"}: ${monthRange(comeback.low_start, comeback.low_end)}`,
+      since: monthName(comeback.since),
+      reviews: comeback.reviews,
+    };
+  }));
+  return rows.sort((a, b) => b.gain - a.gain);
 }

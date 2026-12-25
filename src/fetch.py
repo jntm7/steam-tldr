@@ -2,6 +2,7 @@ import argparse
 import json
 import pandas as pd
 import requests
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,9 +14,56 @@ LIBRARY_IMAGE_URL = "https://shared.akamai.steamstatic.com/store_item_assets/ste
 STORE_ITEMS_URL = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1"
 STORE_ASSETS_URL = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{}/{}"
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
-CACHE_DAYS = 30
+CACHE_DAYS = 90
 SLEEP_SECONDS = 1.0
+REVIEWS_MIN_INTERVAL = 0.45
+STORE_MIN_INTERVAL = 1.5
+MAX_INTERVAL = 5.0
+RECOVERY_STREAK = 25
 MAX_RETRIES = 4
+
+# Per-thread HTTP session so TCP/TLS connections stay warm without sharing a Session across threads
+_thread_local = threading.local()
+
+def get_session() -> requests.Session:
+    session = getattr(_thread_local, "session", None)
+    if session is None:
+        session = requests.Session()
+        _thread_local.session = session
+    return session
+
+# Thread-safe adaptive rate limiter that paces from request start and backs off on HTTP 429
+class RateLimiter:
+    def __init__(self, base_interval: float):
+        self.base_interval = base_interval
+        self.interval = base_interval
+        self.next_allowed = 0.0
+        self.clean_streak = 0
+        self.lock = threading.Lock()
+
+    def wait(self) -> None:
+        with self.lock:
+            now = time.monotonic()
+            delay = max(0.0, self.next_allowed - now)
+            self.next_allowed = max(now, self.next_allowed) + self.interval
+        if delay > 0:
+            time.sleep(delay)
+
+    def record_ok(self) -> None:
+        with self.lock:
+            self.clean_streak += 1
+            if self.clean_streak >= RECOVERY_STREAK and self.interval > self.base_interval:
+                self.interval = max(self.base_interval, self.interval * 0.9)
+                self.clean_streak = 0
+
+    def record_throttled(self) -> float:
+        with self.lock:
+            self.clean_streak = 0
+            self.interval = min(MAX_INTERVAL, self.interval * 1.5)
+            return self.interval
+
+REVIEWS_LIMITER = RateLimiter(REVIEWS_MIN_INTERVAL)
+STORE_LIMITER = RateLimiter(STORE_MIN_INTERVAL)
 
 # Sample sizes for each part of a game's reviews
 HELPFUL_REVIEWS = 1000
@@ -33,15 +81,18 @@ BASE_PARAMS = {"purchase_type": 1, "filter": 0, "day_range": 0}
 
 # Request one page of reviews
 def get_page(params: dict) -> dict:
+    session = get_session()
     for attempt in range(MAX_RETRIES):
-        response = requests.get(API_URL, params=params, timeout=30)
+        REVIEWS_LIMITER.wait()
+        response = session.get(API_URL, params=params, timeout=30)
         if response.status_code == 429 or response.status_code >= 500:
+            new_interval = REVIEWS_LIMITER.record_throttled() if response.status_code == 429 else REVIEWS_LIMITER.interval
             wait = 5 * 2**attempt
-            print(f"  Steam returned {response.status_code}, retrying in {wait}s...")
+            print(f"  Steam returned {response.status_code}, retrying in {wait}s (pacing {new_interval:.2f}s/req)...")
             time.sleep(wait)
             continue
         response.raise_for_status()
-        time.sleep(SLEEP_SECONDS)
+        REVIEWS_LIMITER.record_ok()
         return response.json()["response"]
     raise RuntimeError(f"Gave up after {MAX_RETRIES} attempts (last status {response.status_code})")
 
@@ -142,8 +193,12 @@ def fetch_windows(appid: int, sample: str, windows: list, per_window: int) -> tu
 # Look up a game's name, header image, developers, publishers, release date and genres on the Steam store
 def fetch_app_details(appid: int) -> dict:
     params = {"appids": appid, "filters": "basic,developers,publishers,release_date,genres"}
-    response = requests.get(APP_DETAILS_URL, params=params, timeout=30)
-    time.sleep(SLEEP_SECONDS)
+    STORE_LIMITER.wait()
+    response = get_session().get(APP_DETAILS_URL, params=params, timeout=30)
+    if response.status_code == 429:
+        STORE_LIMITER.record_throttled()
+    elif response.ok:
+        STORE_LIMITER.record_ok()
     details = response.json().get(str(appid), {}) if response.ok else {}
     data = details.get("data", {}) if details.get("success") else {}
     return {
@@ -158,8 +213,12 @@ def fetch_app_details(appid: int) -> dict:
 # Newer games keep their portrait cover under a hashed file name, which only Steam's store API reveals
 def fetch_hashed_library_image(appid: int) -> str | None:
     request = {"ids": [{"appid": appid}], "context": {"language": "english", "country_code": "US"}, "data_request": {"include_assets": True}}
-    response = requests.get(STORE_ITEMS_URL, params={"input_json": json.dumps(request)}, timeout=30)
-    time.sleep(SLEEP_SECONDS)
+    REVIEWS_LIMITER.wait()
+    response = get_session().get(STORE_ITEMS_URL, params={"input_json": json.dumps(request)}, timeout=30)
+    if response.status_code == 429:
+        REVIEWS_LIMITER.record_throttled()
+    elif response.ok:
+        REVIEWS_LIMITER.record_ok()
     items = response.json().get("response", {}).get("store_items", []) if response.ok else []
     assets = items[0].get("assets", {}) if items else {}
     # Some games (Black Ops 7) have no library cover, only the near-portrait 748x896 store hero capsule
@@ -169,11 +228,12 @@ def fetch_hashed_library_image(appid: int) -> str | None:
 # Portrait 600x900 library cover: the store API's current one first, since the usual link can be a stale placeholder
 # (Battlefield 6's is a blank grey image); None when Steam has neither
 def fetch_library_image(appid: int) -> str | None:
+    session = get_session()
     hashed = fetch_hashed_library_image(appid)
-    if hashed and requests.head(hashed, timeout=30).ok:
+    if hashed and session.head(hashed, timeout=30).ok:
         return hashed
     url = LIBRARY_IMAGE_URL.format(appid)
-    return url if requests.head(url, timeout=30).ok else None
+    return url if session.head(url, timeout=30).ok else None
 
 # Fetch Steam's exact review totals for each playtime group
 def fetch_playtime(appid: int) -> dict:
@@ -208,6 +268,50 @@ def fetch_game(appid: int) -> tuple[pd.DataFrame, dict]:
         "playtime": fetch_playtime(appid),
     }
 
+# Refresh only what changed since the last fetch: summary, recent 30 days, playtime, and monthly windows from the last saved month onward
+def update_game(appid: int, old_df: pd.DataFrame, old_meta: dict) -> tuple[pd.DataFrame, dict]:
+    old_periods = [p for p in old_meta.get("periods", []) if p["sample"] == "monthly"]
+    helpful_df = old_df[old_df["sample"] == "helpful"]
+    if not old_periods or helpful_df.empty:
+        return fetch_game(appid)
+
+    now = pd.Timestamp.now(tz="UTC")
+    cutoff = now - pd.Timedelta(days=RECENT_DAYS)
+    _, summary = fetch_reviews(appid, 1)
+    if not summary.get("total_reviews"):
+        return fetch_game(appid)
+
+    recent_frames, recent_periods = fetch_windows(appid, "recent", recent_windows(now),
+                                                  RECENT_REVIEWS // RECENT_WINDOWS)
+
+    last_start = max(pd.Timestamp(p["start"]) for p in old_periods)
+    kept_periods = [p for p in old_periods if pd.Timestamp(p["start"]) < last_start]
+    kept_monthly_df = old_df[(old_df["sample"] == "monthly") & (old_df["period"] < last_start)]
+
+    new_months = month_windows(last_start, cutoff) if last_start < cutoff else []
+    total_months = len(kept_periods) + len(new_months)
+    per_month = min(MAX_PER_MONTH, max(1, HISTORY_REVIEWS // max(1, total_months)))
+    new_monthly_frames, new_monthly_periods = (
+        fetch_windows(appid, "monthly", new_months, per_month) if new_months else ([], [])
+    )
+
+    df = pd.concat([helpful_df, kept_monthly_df, *recent_frames, *new_monthly_frames], ignore_index=True)
+    meta = {
+        key: old_meta[key]
+        for key in ("name", "header_image", "developers", "publishers", "release_date", "genres", "library_image")
+        if key in old_meta
+    }
+    if any(key not in meta for key in ("name", "header_image", "developers", "publishers", "release_date", "genres")):
+        meta.update(fetch_app_details(appid))
+    if "library_image" not in meta:
+        meta["library_image"] = fetch_library_image(appid)
+    meta.update({
+        "summary": summary,
+        "periods": recent_periods + kept_periods + new_monthly_periods,
+        "playtime": fetch_playtime(appid),
+    })
+    return df, meta
+
 # Build cache file paths
 def cache_paths(appid: int) -> tuple[Path, Path]:
     stem = DATA_DIR / str(appid)
@@ -222,10 +326,10 @@ def cache_is_fresh(meta_path: Path) -> bool:
     return (datetime.now(timezone.utc) - fetched_at).days < CACHE_DAYS
 
 # Load reviews from cache or Steam
-def load_reviews(appid: int, refresh: bool = False) -> tuple[pd.DataFrame, dict]:
+def load_reviews(appid: int, refresh: bool = False, missing_only: bool = False) -> tuple[pd.DataFrame, dict]:
     data_path, meta_path = cache_paths(appid)
 
-    if not refresh and data_path.exists() and cache_is_fresh(meta_path):
+    if not refresh and data_path.exists() and (missing_only or cache_is_fresh(meta_path)):
         meta = json.loads(meta_path.read_text())
         print(f"  using cache from {meta['fetched_at'][:10]}")
         missing = {}
@@ -240,7 +344,13 @@ def load_reviews(appid: int, refresh: bool = False) -> tuple[pd.DataFrame, dict]
             meta_path.write_text(json.dumps(meta, indent=2))
         return pd.read_parquet(data_path), meta
 
-    df, meta = fetch_game(appid)
+    if not refresh and data_path.exists() and meta_path.exists():
+        old_meta = json.loads(meta_path.read_text())
+        old_df = pd.read_parquet(data_path)
+        print(f"  updating incrementally from {old_meta['fetched_at'][:10]}")
+        df, meta = update_game(appid, old_df, old_meta)
+    else:
+        df, meta = fetch_game(appid)
     if df.empty:
         return df, meta
 

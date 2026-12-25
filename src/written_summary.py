@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
 from llm import ModelError, complete, model_name
 from summarize import MIN_THEME_PCT, SAME_SCORE_POINTS
@@ -89,7 +90,9 @@ def build_facts(data: dict) -> tuple[dict, dict]:
     if not rows(data["complaints"]):
         fact(NO_COMPLAINTS_FACT)
     for row in rows(data["recent_complaints"]):
-        fact(f"Complaint in the last 30 days: {round(row['pct'])}% of recent reviews complain about {row['theme']}, against {round(row['all_time_pct'])}% all time")
+        # Files exported before the length-matched comparison have no change column and keep their old wording until rebuilt
+        usual = f"{round(row['all_time_pct'])}% all time" + (f" in reviews of similar length ({row['change']})" if "change" in row else "")
+        fact(f"Complaint in the last 30 days: {round(row['pct'])}% of recent reviews complain about {row['theme']}, against {usual}")
         quote((row["examples"] or [None])[0], f"recent complaint, {row['theme']}")
     for row in rows(data["playtime"]):
         if row["reviews"] and row["pct_positive"] is not None:
@@ -269,10 +272,13 @@ def main() -> None:
     parser.add_argument("--force", action="store_true", help="write again even when the facts have not changed")
     parser.add_argument("--prompt", action="store_true", help="print the prompt and stop, without calling the model")
     parser.add_argument("--limit", type=int, help="stop after asking the model about this many games")
+    parser.add_argument("--workers", type=int, default=1, help="how many summaries to write at the same time (default: 1)")
     args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
 
     paths = [EXPORT_DIR / f"{appid}.json" for appid in args.appids] or sorted(p for p in EXPORT_DIR.glob("*.json") if p.stem.isdigit())
-    written = failed = unreachable = 0
+    todo = []
     for i, path in enumerate(paths, start=1):
         data = json.loads(path.read_text())
         if args.prompt:
@@ -283,19 +289,21 @@ def main() -> None:
         if current and current.get("input_hash") == input_hash(data) and not args.force:
             print(f"[{i}/{len(paths)}] {data['name']}: unchanged, skipped")
             continue
-        if args.limit is not None and written + failed >= args.limit:
+        if args.limit is not None and len(todo) >= args.limit:
             print(f"Stopping: reached --limit {args.limit}")
             break
-        try:
-            summary, errors = write_summary(data)
-        except ModelError as error:
+        todo.append((i, path, data, current))
+
+    if args.prompt:
+        return
+
+    def record_result(i, path, data, current, summary, errors, model_error):
+        nonlocal written, failed, unreachable
+        if model_error is not None:
             failed += 1
             unreachable += 1
-            print(f"[{i}/{len(paths)}] {data['name']}: the model could not be reached ({error}), left as it was")
-            if unreachable >= MAX_UNREACHABLE_IN_A_ROW:
-                print(f"Stopping: the model could not be reached {unreachable} times in a row, probably a rate limit")
-                break
-            continue
+            print(f"[{i}/{len(paths)}] {data['name']}: the model could not be reached ({model_error}), left as it was")
+            return unreachable >= MAX_UNREACHABLE_IN_A_ROW
         unreachable = 0
         if summary is None:
             failed += 1
@@ -310,8 +318,34 @@ def main() -> None:
             print(f"[{i}/{len(paths)}] {data['name']}:\n  " + " ".join(s["text"] for s in summary["tldr"])
                   + "\n  More: " + " ".join(s["text"] for s in summary["details"]))
         path.write_text(json.dumps(data, separators=(",", ":")))
-    if not args.prompt:
-        print(f"Written {written}, failed {failed} (model {model_name()})")
+        return False
+
+    def run_one(data):
+        try:
+            summary, errors = write_summary(data)
+            return summary, errors, None
+        except ModelError as error:
+            return None, [], error
+
+    written = failed = unreachable = 0
+    if args.workers == 1:
+        for i, path, data, current in todo:
+            summary, errors, model_error = run_one(data)
+            if record_result(i, path, data, current, summary, errors, model_error):
+                print(f"Stopping: the model could not be reached {unreachable} times in a row, probably a rate limit")
+                break
+    else:
+        with ThreadPoolExecutor(max_workers=args.workers) as pool:
+            futures = {pool.submit(run_one, data): (i, path, data, current) for i, path, data, current in todo}
+            for future in as_completed(futures):
+                i, path, data, current = futures[future]
+                summary, errors, model_error = future.result()
+                if record_result(i, path, data, current, summary, errors, model_error):
+                    for pending in futures:
+                        pending.cancel()
+                    print(f"Stopping: the model could not be reached {unreachable} times in a row, probably a rate limit")
+                    break
+    print(f"Written {written}, failed {failed} (model {model_name()})")
 
 # Entry point
 if __name__ == "__main__":

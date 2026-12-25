@@ -2,7 +2,9 @@ import json
 import sys
 from pathlib import Path
 from event_reasons import PROMPT_VERSION as REASONS_VERSION, REASONS_FIELD, check_reason, event_facts, events_of, facts_hash
-from written_summary import PROMPT_VERSION, WRITTEN_FIELD, big_change_line, build_facts, check_answer, input_hash
+from export import from_json_data
+from summarize import CHANGE_POINTS, find_comeback
+from written_summary import PROMPT_VERSION, WRITTEN_FIELD, big_change_line, build_facts, check_answer, input_hash, rows
 
 # Where the exported summaries live (same folder as export.py writes to)
 SITE_DATA = Path(__file__).resolve().parent.parent / "site_data"
@@ -20,6 +22,21 @@ def check_fields(data: dict) -> list[str]:
             problems.append(f"missing table {field}")
         elif table is not None and not (isinstance(table, dict) and {"columns", "data"} <= table.keys()):
             problems.append(f"table {field} is not saved as columns + data")
+    return problems
+
+# Problems with the recent complaint changes and the comeback, on files exported since both were added
+def check_changes(data: dict) -> list[str]:
+    problems = []
+    if "comeback" not in data:
+        return ["has no comeback field; run src/export.py"]
+    for row in rows(data["recent_complaints"]):
+        move = row["pct"] - row["all_time_pct"]
+        wrong = {"steady": False, "fading": move > -CHANGE_POINTS, "rising": move < CHANGE_POINTS, "new": move < CHANGE_POINTS}
+        if wrong.get(row.get("change"), True):
+            problems.append(f"recent complaint {row['theme']} is marked {row.get('change')} but moved {move:+.1f} points")
+    trend = from_json_data(data)["trend"]
+    if data["comeback"] != find_comeback(trend):
+        problems.append("comeback does not match the trend table; run src/export.py")
     return problems
 
 # Problems with one game's written summary, re-running the same checks used when it was generated
@@ -59,14 +76,18 @@ def check_all() -> tuple[list[str], list[str]]:
     index_ids = {entry["appid"] for entry in json.loads((SITE_DATA / "index.json").read_text())}
     problems += [f"{appid}: in index.json but has no game file" for appid in sorted(index_ids - game_files.keys())]
     problems += [f"{appid}: has a game file but is missing from index.json" for appid in sorted(game_files.keys() - index_ids)]
-    if not (SITE_DATA / "site.json").exists():
+    settings_path = SITE_DATA / "site.json"
+    settings = json.loads(settings_path.read_text()) if settings_path.exists() else {}
+    if not settings:
         problems.append("site.json is missing")
     for appid, path in sorted(game_files.items()):
         data = json.loads(path.read_text())
         game_problems = check_fields(data)
         fields_ok = not game_problems
+        if fields_ok and "comeback_gain" in settings:
+            game_problems += check_changes(data)
         if fields_ok and data.get(WRITTEN_FIELD):
-            game_problems = check_written(data)
+            game_problems += check_written(data)
         elif fields_ok:
             unwritten.append(f"{appid} ({data['name']})")
         if fields_ok and data.get(REASONS_FIELD):

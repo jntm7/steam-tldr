@@ -5,7 +5,7 @@ import re
 from fetch import DATA_DIR, PLAYTIME_BUCKETS, RECENT_DAYS, load_reviews
 from matplotlib.ticker import FuncFormatter
 from model import clean, load_model
-from themes import summarize_themes
+from themes import effective_size, review_weights, summarize_themes, theme_shares
 
 # Negative-surge rule: a month's negative reviews and score compared with the months before it
 FLAG_LOOKBACK_MONTHS = 6
@@ -16,6 +16,21 @@ SURGE_SCORE_DROP = 10
 # Score-drop rule: a steep fall in score without a surge of negative reviews
 DROP_SCORE_POINTS = 20
 DROP_MIN_REVIEWS = 500
+
+# Comeback rule: a low score that lasted (the launch months together, or a run of months) against the last few months
+COMEBACK_MONTHS = 6
+COMEBACK_LAUNCH_MONTHS = 3
+COMEBACK_LOW_MAX = 80
+COMEBACK_NOW_MIN = 70
+COMEBACK_GAIN = 15
+COMEBACK_MIN_REVIEWS = 500
+COMEBACK_MIN_VOLUME = 0.2
+COMEBACK_MIN_LOW_MONTH = 50
+COMEBACK_MIN_RECENT_MONTH = 20
+
+# A recent complaint has changed when it moved by this many points (and beyond chance), and is new when it was rarer than this before
+CHANGE_POINTS = 3
+NEW_USUAL_MAX = 3
 
 # How much of each section the report shows
 TOP_THEMES = 5
@@ -79,6 +94,44 @@ def find_flagged_events(trend: pd.DataFrame) -> pd.DataFrame:
                                    usual_negative=usual_negative[flagged], extra_negatives=extra_negatives[flagged], kind=kind[flagged])
     return months.assign(episode=(months.index.to_series().diff() != 1).cumsum())
 
+# Lowest score that lasted, as (percent, first row, row after the last): the launch months pooled, or a run's median month
+def lasting_low(months: pd.DataFrame) -> tuple[float, int, int] | None:
+    lows = []
+    launch = months.iloc[:COMEBACK_LAUNCH_MONTHS]
+    if launch["reviews"].sum() >= COMEBACK_MIN_REVIEWS:
+        lows.append((100 * launch["positive"].sum() / launch["reviews"].sum(), 0, len(launch)))
+    for start in range(len(months) - COMEBACK_MONTHS + 1):
+        run = months.iloc[start:start + COMEBACK_MONTHS]
+        if run["reviews"].sum() >= COMEBACK_MIN_REVIEWS and run["reviews"].min() >= COMEBACK_MIN_LOW_MONTH:
+            lows.append((run["pct_positive"].median(), start, start + COMEBACK_MONTHS))
+    return min(lows) if lows else None
+
+# A game whose score climbed out of a lasting low and stayed up, or None. Medians keep one review bomb or sale month from deciding,
+# and the volume floor drops games only a few fans still review
+def find_comeback(trend: pd.DataFrame) -> dict | None:
+    recent, earlier = trend.iloc[-COMEBACK_MONTHS:], trend.iloc[:-COMEBACK_MONTHS]
+    busy = recent[recent["reviews"] >= COMEBACK_MIN_RECENT_MONTH]
+    low = lasting_low(earlier)
+    if low is None or len(busy) < COMEBACK_MONTHS - 1 or recent["reviews"].sum() < COMEBACK_MIN_REVIEWS:
+        return None
+    low_pct, start, end = low
+    now_pct = busy["pct_positive"].median()
+    if (low_pct >= COMEBACK_LOW_MAX or now_pct < COMEBACK_NOW_MIN or now_pct - low_pct < COMEBACK_GAIN
+            or busy["pct_positive"].min() < low_pct + COMEBACK_GAIN / 2
+            or recent["reviews"].median() < COMEBACK_MIN_VOLUME * trend["reviews"].median()):
+        return None
+
+    # The first month after the low from which the score kept to its recovered level
+    after = trend.iloc[end:]
+    settled = after["pct_positive"][::-1].rolling(COMEBACK_LAUNCH_MONTHS, min_periods=1).median()[::-1] >= max(COMEBACK_NOW_MIN, low_pct + COMEBACK_GAIN)
+    slips = settled.index[~settled]
+    since = after.loc[slips[-1] + 1:] if len(slips) else after
+    return {
+        "low_start": trend["label"].iloc[start], "low_end": trend["label"].iloc[end - 1], "low_pct": round(float(low_pct), 2),
+        "now_pct": round(float(now_pct), 2), "since": (since if len(since) else recent)["label"].iloc[0], "at_launch": start == 0,
+        "reviews": int(recent["reviews"].sum()),
+    }
+
 # Steam's exact percent positive for each playtime group
 def playtime_split(meta: dict) -> pd.DataFrame:
     rows = [{"group": group, "reviews": t["positive"] + t["negative"], "pct_positive": pct_positive(t["positive"], t["negative"])}
@@ -112,23 +165,41 @@ def top_themes(themes: pd.DataFrame, mentions: pd.DataFrame, praise: bool, count
         "example": [example_clause(mentions, theme, praise, used) for theme in top.index],
     })
 
+# How a theme's recent share moved from its usual one, ignoring moves the sample sizes cannot tell from chance
+def complaint_change(recent: float, usual: float, recent_size: float, usual_size: float) -> str:
+    margin = 1.96 * (recent * (100 - recent) / recent_size + usual * (100 - usual) / usual_size) ** 0.5
+    move = recent - usual
+    if abs(move) < max(CHANGE_POINTS, margin):
+        return "steady"
+    if move < 0:
+        return "fading"
+    return "new" if usual < NEW_USUAL_MAX and recent >= MIN_THEME_PCT else "rising"
+
 # Complaint themes in the last 30 days next to their all-time share, with a few quotes each, or None if there are too few reviews.
+# Recent reviews are far shorter, so the all-time reviews are weighted to the same mix of lengths before comparing.
 # Shows the biggest recent themes plus the biggest all-time ones, so themes that faded still appear
-def recent_complaints(df: pd.DataFrame, recent: pd.Series, model, all_time: pd.DataFrame) -> pd.DataFrame | None:
-    reviews = clean(df[df["sample"] == "recent"].drop_duplicates("recommendationid").reset_index(drop=True))
-    if len(reviews) < MIN_RECENT_REVIEWS or not recent["reviews"]:
+def recent_complaints(df: pd.DataFrame, recent: pd.Series, model, reviews: pd.DataFrame, mentions: pd.DataFrame,
+                      positive_share: float) -> pd.DataFrame | None:
+    latest = clean(df[df["sample"] == "recent"].drop_duplicates("recommendationid").reset_index(drop=True))
+    if len(latest) < MIN_RECENT_REVIEWS or not recent["reviews"]:
         return None
-    themes, mentions = summarize_themes(reviews, model, recent["positive"] / recent["reviews"])
+    latest_share = recent["positive"] / recent["reviews"]
+    themes, latest_mentions = summarize_themes(latest, model, latest_share)
+    usual_weights = review_weights(reviews, positive_share, like=latest)
+    usual = theme_shares(mentions, usual_weights)["complaint_pct"]
+    sizes = effective_size(review_weights(latest, latest_share)), effective_size(usual_weights)
+
     big_recent = themes[themes["complaint_pct"] >= MIN_THEME_PCT]["complaint_pct"].nlargest(RECENT_THEMES).index
-    big_all_time = all_time[all_time["complaint_pct"] >= MIN_THEME_PCT]["complaint_pct"].nlargest(RECENT_THEMES).index
-    shown = pd.DataFrame({"recent": themes["complaint_pct"], "all_time": all_time["complaint_pct"]}).fillna(0).loc[big_recent.union(big_all_time)]
+    big_usual = usual[usual >= MIN_THEME_PCT].nlargest(RECENT_THEMES).index
+    shown = pd.DataFrame({"recent": themes["complaint_pct"], "usual": usual}).fillna(0).loc[big_recent.union(big_usual)]
     shown = shown.assign(top=shown.max(axis=1)).sort_values("top", ascending=False).head(RECENT_THEMES + 1)
     used: set = set()
     return pd.DataFrame({
         "theme": shown.index,
         "pct": shown["recent"].to_numpy(),
-        "all_time_pct": shown["all_time"].to_numpy(),
-        "examples": [example_clauses(mentions, theme, False, used, EXAMPLES_SHOWN) for theme in shown.index],
+        "all_time_pct": shown["usual"].to_numpy(),
+        "change": [complaint_change(row.recent, row.usual, *sizes) for row in shown.itertuples()],
+        "examples": [example_clauses(latest_mentions, theme, False, used, EXAMPLES_SHOWN) for theme in shown.index],
     })
 
 # Top complaint themes for each playtime group (hours at review), weighted to Steam's exact score for that group
@@ -185,10 +256,11 @@ def build_summary(appid: int, refresh: bool = False) -> dict | None:
         "recent": trend.iloc[-1],
         "trend": trend,
         "events": find_flagged_events(trend),
+        "comeback": find_comeback(trend),
         "playtime": playtime_split(meta),
         "praise": top_themes(themes, mentions, praise=True),
         "complaints": top_themes(themes, mentions, praise=False),
-        "recent_complaints": recent_complaints(df, trend.iloc[-1], model, themes),
+        "recent_complaints": recent_complaints(df, trend.iloc[-1], model, reviews, mentions, positive_share),
         "playtime_complaints": playtime_complaints(reviews, meta, model),
         "sampled_reviews": len(reviews),
         "shown_reviews": readable_reviews(reviews),
@@ -248,6 +320,11 @@ def print_summary(summary: dict) -> None:
     for row in flagged.itertuples():
         print(f"  {row.label}: {row.kind.lower()}, {row.reviews:,} reviews ({row.extra_negatives:+,.0f} negatives vs usual), "
               f"{row.pct_positive:.0f}% positive vs usual {row.usual_pct:.0f}%")
+
+    comeback = summary["comeback"]
+    if comeback:
+        print(f"\nComeback: {comeback['low_pct']:.0f}% positive from {comeback['low_start']} to {comeback['low_end']}, "
+              f"{comeback['now_pct']:.0f}% over the last {COMEBACK_MONTHS} months")
 
     print(f"\nThemes are estimated from {summary['sampled_reviews']:,} sampled reviews; scores, playtime and trends are Steam's exact totals.")
 

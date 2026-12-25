@@ -1,28 +1,29 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, LayoutGrid, List, Search, X } from "lucide-react";
 import GameCard from "./GameCard.jsx";
 import Pagination from "./Pagination.jsx";
 import { useFoldAwareImages } from "../lib/useFoldAwareImages.js";
 import { dateValue, formatCount, gameHref, gameName, scoreColor, steamPct } from "../lib/games.js";
 
-// Sort orders as label -> [key, highest first], applied after sorting by name
+// Sort orders as label -> [key, highest first, name in the page address], applied after sorting by name
 const SORTS = {
-  "Name (A → Z)": [(game) => gameName(game).toLowerCase(), false],
-  "Name (Z → A)": [(game) => gameName(game).toLowerCase(), true],
-  "Rating (High → Low)": [(game) => steamPct(game) ?? -1, true],
-  "Rating (Low → High)": [(game) => steamPct(game) ?? -1, false],
-  "Reviews (High → Low)": [(game) => game.summary?.total_reviews ?? 0, true],
-  "Reviews (Low → High)": [(game) => game.summary?.total_reviews ?? 0, false],
-  "Release date (New → Old)": [(game) => dateValue(game.release_date), true],
-  "Release date (Old → New)": [(game) => dateValue(game.release_date), false],
+  "Name (A → Z)": [(game) => gameName(game).toLowerCase(), false, "name"],
+  "Name (Z → A)": [(game) => gameName(game).toLowerCase(), true, "name-desc"],
+  "Rating (High → Low)": [(game) => steamPct(game) ?? -1, true, "rating"],
+  "Rating (Low → High)": [(game) => steamPct(game) ?? -1, false, "rating-asc"],
+  "Reviews (High → Low)": [(game) => game.summary?.total_reviews ?? 0, true, "reviews"],
+  "Reviews (Low → High)": [(game) => game.summary?.total_reviews ?? 0, false, "reviews-asc"],
+  "Release date (New → Old)": [(game) => dateValue(game.release_date), true, "newest"],
+  "Release date (Old → New)": [(game) => dateValue(game.release_date), false, "oldest"],
 };
+const DEFAULT_SORT = "Reviews (High → Low)";
 
-// Score filters as label -> which Steam percent passes, in Steam's colour bands
+// Score filters as label -> [which Steam percent passes, name in the page address], in Steam's colour bands
 const SCORES = {
-  "Any": () => true,
-  "Positive (70%+)": (pct) => pct >= 70,
-  "Mixed (40–69%)": (pct) => pct >= 40 && pct < 70,
-  "Negative (under 40%)": (pct) => pct < 40,
+  "Any": [() => true, null],
+  "Positive (70%+)": [(pct) => pct >= 70, "positive"],
+  "Mixed (40–69%)": [(pct) => pct >= 40 && pct < 70, "mixed"],
+  "Negative (under 40%)": [(pct) => pct < 40, "negative"],
 };
 
 // Layouts as label -> icon
@@ -108,7 +109,7 @@ export default function Library({ games }) {
   const [search, setSearch] = useState("");
   const [genre, setGenre] = useState("");
   const [score, setScore] = useState("Any");
-  const [sort, setSort] = useState(Object.keys(SORTS)[0]);
+  const [sort, setSort] = useState(DEFAULT_SORT);
   const [view, setView] = useState("Cards");
   const [paging, setPaging] = useState({ page: 1, key: "" });
   const results = useRef(null);
@@ -121,6 +122,26 @@ export default function Library({ games }) {
     if (saved in VIEWS) setView(saved);
     else if (matchMedia(PHONE_QUERY).matches) setView("List");
   }, []);
+
+  // Search, filters and sort live in the page address, so a view can be shared and survives the back button
+  const [restored, setRestored] = useState(false);
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const labelFor = (table, name) => name && Object.keys(table).find((label) => table[label].at(-1) === name);
+    setSearch(params.get("q") ?? "");
+    setGenre(genreCounts(games).some(([name]) => name === params.get("genre")) ? params.get("genre") : "");
+    setScore(labelFor(SCORES, params.get("score")) ?? "Any");
+    setSort(labelFor(SORTS, params.get("sort")) ?? DEFAULT_SORT);
+    setRestored(true);
+  }, []);
+  // The first cards can show now (games.astro hides them when a list or a filtered page is coming, so their covers don't download)
+  useLayoutEffect(() => { if (restored) delete document.documentElement.dataset.libraryWait; }, [restored]);
+  useEffect(() => {
+    if (!restored) return;
+    const chosen = { q: search.trim(), genre, score: SCORES[score].at(-1), sort: sort === DEFAULT_SORT ? null : SORTS[sort].at(-1) };
+    const params = new URLSearchParams(Object.entries(chosen).filter(([, value]) => value));
+    history.replaceState(history.state, "", `${location.pathname}${params.size ? `?${params}` : ""}${location.hash}`);
+  }, [restored, search, genre, score, sort]);
   const pickView = (label) => {
     setView(label);
     try { localStorage.setItem(VIEW_KEY, label); } catch {}
@@ -134,7 +155,7 @@ export default function Library({ games }) {
     const pct = steamPct(game);
     return gameName(game).toLowerCase().includes(search.trim().toLowerCase())
       && (!genre || game.genres?.includes(genre))
-      && (score === "Any" || (pct !== null && SCORES[score](pct)));
+      && (score === "Any" || (pct !== null && SCORES[score][0](pct)));
   });
 
   // Show page 1 again whenever the search, filters or sort change

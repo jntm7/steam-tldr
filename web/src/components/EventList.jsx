@@ -181,7 +181,7 @@ export default function EventList({ events }) {
     const onYear = ({ detail }) => {
       setYear(detail);
       setFocus(null);
-      countRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      countRef.current?.scrollIntoView({ block: "start" });
     };
     window.addEventListener(FOCUS_EVENT, onFocus);
     window.addEventListener(YEAR_EVENT, onYear);
@@ -191,7 +191,7 @@ export default function EventList({ events }) {
   // Scroll a focused event into view once its page is showing
   useEffect(() => {
     if (!focus) return;
-    listRef.current?.querySelector(`[data-key="${focus.key}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    listRef.current?.querySelector(`[data-key="${focus.key}"]`)?.scrollIntoView({ block: "center" });
   }, [focus]);
 
   const toggle = (key) => setOpen((current) => (current === key ? null : key));

@@ -42,7 +42,7 @@ Compare the most praised and most complained-about themes, each with an example 
 
 ### Recent sentiment
 
-View what players have been unhappy about in the last 30 days, to spot new problems or recent fixes.
+View what players have been unhappy about in the last 30 days, to spot new problems or recent fixes. Each complaint is compared with older reviews of similar length and marked rising, fading, new or steady only when the change is bigger than chance could explain.
 
 ### Historical view
 
@@ -60,6 +60,8 @@ See how players with under 2 hours compare with those who have played 50+ hours.
 
 Identify outliers every month across all games where negative reviews surged or the score dropped sharply, such as review bombs. Each event gets a short explanation of what its negative reviews pointed to, with reason tags (account/DRM, monetization, bugs/performance and more) you can filter by, and links to the Steam news it cited.
 
+It also lists comebacks: games that climbed out of a rough launch or a long slump and stayed up.
+
 ![SteamTLDR Events](https://github.com/user-attachments/assets/f4e85d63-3e4b-4fd2-bfaf-0554b56a67d2)
 ![SteamTLDR Outliers](https://github.com/user-attachments/assets/fb1de7c8-ff8f-4135-953a-edca846c8cd8)
 
@@ -69,7 +71,7 @@ Read a random positive or negative review in full, fetched directly from Steam's
 
 ### Curated game library
 
-SteamTLDR's dataset currently includes 500 games, and its model is trained on 2 million+ reviews from all of them.
+SteamTLDR's dataset currently includes 800 games, and its model is trained on 2.9 million+ reviews from all of them.
 
 ![SteamTLDR Library](https://github.com/user-attachments/assets/618187c4-804c-4e34-90f6-d23902e7bb68)
 
@@ -90,16 +92,16 @@ Scores, review counts and trends always use Steam's exact totals. The sample is 
 
 ### Sentiment model
 
-On three games that it never saw during training, across 14,517 reviews:
+On three games that it never saw during training, across 15,779 reviews:
 
 | Metric | Score |
 | --- | --- |
 | Accuracy | 92.4% |
-| Precision (negative reviews) | 0.889 |
-| Recall (negative reviews) | 0.944 |
-| F1 (negative reviews) | 0.916 |
+| Precision (negative reviews) | 0.885 |
+| Recall (negative reviews) | 0.948 |
+| F1 (negative reviews) | 0.915 |
 
-Trained on 500 games. Going from 200 to 400 games kept F1 at 0.911: the model caught more negative reviews (recall 0.929 to 0.947) but also flagged more positive ones (precision 0.893 to 0.879). Going to 500 games won most of that precision back (0.889) with recall nearly unchanged (0.944), raising F1 to 0.916.
+Trained on 800 games. Going from 200 to 400 games kept F1 at 0.911: the model caught more negative reviews (recall 0.929 to 0.947) but also flagged more positive ones (precision 0.893 to 0.879). Going to 500 games won most of that precision back (0.889) with recall nearly unchanged (0.944), raising F1 to 0.916. Going to 800 games changed almost nothing (F1 0.915, on a refreshed test set), so more games no longer improve this kind of model.
 
 ### Transformer comparison
 
@@ -130,10 +132,10 @@ Claude Haiku 5.5 explains each event in one or two sentences from that time's ne
 
 | Finding | Result |
 | --- | --- |
-| Events | 87 across 54 games, all explained |
-| Cite Steam news | 54 |
-| Tagged unclear | 7 |
-| Top tags | game changes (30), bugs/performance (29), monetization (29) |
+| Events | 178 across 122 games, all explained |
+| Cite Steam news | 107 |
+| Tagged unclear | 10 |
+| Top tags | monetization (66), developer decision (63), game changes (57) |
 
 ![SteamTLDR Events](https://github.com/user-attachments/assets/eb320341-5345-4430-9703-b8c7a3931da9)
 

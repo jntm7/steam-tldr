@@ -1,7 +1,7 @@
 ---
 import {
-  ArrowLeft, ChartLine, CircleCheck, Clock, MessageSquareQuote, Hourglass, Monitor, OctagonX, RefreshCw,
-  Store, Tag, ThumbsDown, ThumbsUp, TrendingDown, TriangleAlert,
+  ArrowLeft, ChartLine, CircleCheck, Clock, Info, MessageSquareQuote, Hourglass, Monitor, OctagonX, RefreshCw,
+  Store, Tag, ThumbsDown, ThumbsUp, TrendingDown, TrendingUp, TriangleAlert,
 } from "lucide-react";
 import { Image } from "astro:assets";
 import Page from "../../layouts/Page.astro";
@@ -17,7 +17,8 @@ import PlaytimeChart from "../../components/PlaytimeChart.jsx";
 import ReviewRandomizer from "../../components/ReviewRandomizer.jsx";
 import { summaries } from "../../lib/data.js";
 import { gameEvents } from "../../lib/events.js";
-import { COMPLAINT_COLOR, MONTHS, PRAISE_COLOR, formatDate, gameName, tableRows } from "../../lib/games.js";
+import { gameNote } from "../../lib/gameNotes.js";
+import { COMPLAINT_COLOR, MONTHS, PRAISE_COLOR, formatDate, gameName, monthName, monthRange, tableRows } from "../../lib/games.js";
 
 // One page per exported game
 export function getStaticPaths() {
@@ -37,6 +38,12 @@ const recent = months.at(-1);
 const change = recent.reviews ? recent.pct_positive - game.pct_positive : null;
 const recentStart = new Date(recent.start);
 const recentWindow = `${MONTHS[recentStart.getUTCMonth()]} ${recentStart.getUTCDate()} to ${formatDate(game.fetched_at).replace(/, \d{4}$/, "")}`;
+
+// Place in the library by number of reviews
+const rank = summaries.filter((other) => other.total_reviews > game.total_reviews).length + 1;
+
+// What this Steam page covers, for the few games where that needs explaining
+const note = gameNote(game, months);
 
 // Who made it
 const names = (list) => (list?.length ? list : ["Unknown"]);
@@ -84,7 +91,8 @@ const dots = [
       <span class="chip chip-muted" title="When this game's reviews were last fetched"><RefreshCw />Review data last updated on {formatDate(game.fetched_at)}</span>
     </div>
     <div class="hero-sheet">
-      <GameStats game={game} months={months} change={change} />
+      <GameStats game={game} months={months} change={change} rank={rank} librarySize={summaries.length} />
+      {note && <p class="alert note"><Info /><span><b>{note.title}</b> {note.before}<a href={note.href}>{note.link}</a>{note.after}</span></p>}
       {change !== null && change <= -DANGER_CHANGE_POINTS ? (
         <p class="alert danger"><OctagonX />Recent reviews are far more negative than usual ({change.toFixed(0)} points). Check what players are complaining about lately below.</p>
       ) : change !== null && change <= -BIG_CHANGE_POINTS ? (
@@ -117,6 +125,9 @@ const dots = [
     <p class="caption caption-wide">
       Percent positive each month, with the number of reviews below. The dashed line is the all-time score, and the last point covers the last 30 days.
     </p>
+    {game.comeback && (
+      <p class="alert success"><TrendingUp /><span><b>Comeback.</b> The score rose from {Math.round(game.comeback.low_pct)}% positive {game.comeback.at_launch ? "at launch" : "at its low"} ({monthRange(game.comeback.low_start, game.comeback.low_end)}) to {Math.round(game.comeback.now_pct)}% recently, and has mostly held since {monthName(game.comeback.since)}.</span></p>
+    )}
     <TrendCharts points={points} overall={game.pct_positive} client:visible />
   </section>
 
@@ -133,7 +144,7 @@ const dots = [
   {hasRecent && (
     <section class="panel" id="recent-complaints" data-reveal>
       <h2><Clock color={COMPLAINT_COLOR} />Recent</h2>
-      <p class="caption caption-wide">Complaints in reviews from the last 30 days ({recentWindow}), compared with the game's all-time share, to spot new problems and recent fixes</p>
+      <p class="caption caption-wide">Complaints in reviews from the last 30 days ({recentWindow}), compared with what's usual for this game in reviews of similar length, to spot new problems and recent fixes</p>
       <RecentComplaints rows={recentComplaints} color={COMPLAINT_COLOR} />
     </section>
   )}

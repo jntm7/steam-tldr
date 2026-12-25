@@ -1,13 +1,8 @@
 ---
 import Page from "../layouts/Page.astro";
 import Library from "../components/Library.jsx";
-import RecentGames from "../components/RecentGames.jsx";
 import { games, summaries } from "../lib/data.js";
 import { withImages } from "../lib/images.js";
-import { gameName } from "../lib/games.js";
-
-// Game names by app ID for the recently viewed list
-const names = Object.fromEntries(games.map((game) => [game.appid, gameName(game)]));
 
 // The library index omits release dates, which live in each game's summary file
 const releaseDates = Object.fromEntries(summaries.map((summary) => [summary.appid, summary.release_date]));
@@ -19,6 +14,14 @@ const withArt = await Promise.all(games.map(async (game) => ({ ...(await withIma
 <Page title="Games" kicker="Library"
   lede={`Search, filter by genre or score, and open one to see what players love and complain about.`}>
   <Fragment slot="heading">Browse every <em class="accent-word">game</em></Fragment>
-  <RecentGames slot="header" names={names} client:load />
+  <script is:inline>
+    (() => {
+      // The page is built showing the first cards; hide them when a list or a filtered page will replace them
+      let view = null;
+      try { view = localStorage.getItem("steamtldr_library_view"); } catch {}
+      const list = view === "List" || (view !== "Cards" && matchMedia("(max-width: 560px)").matches);
+      if (list || location.search) document.documentElement.dataset.libraryWait = "";
+    })();
+  </script>
   <Library games={withArt} client:load />
 </Page>

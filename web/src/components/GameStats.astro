@@ -2,30 +2,32 @@
 import { COMPLAINT_COLOR, PRAISE_COLOR, formatCount, scoreColor } from "../lib/games.js";
 
 // The headline numbers as big type in one ruled row: all-time score, Steam rating, last 30 days and review count
-const { game, months, change } = Astro.props;
+const { game, months, change, rank, librarySize } = Astro.props;
 const pct = Math.round(game.pct_positive);
 const recent = months.at(-1);
 
-// Last 12 months of score as a line, with the all-time score as a dashed guide
-const series = months.slice(-12).filter((month) => month.reviews > 0).map((month) => month.pct_positive);
-const low = Math.min(...series, game.pct_positive) - 3;
-const high = Math.max(...series, game.pct_positive) + 3;
-const y = (value) => 46 - ((value - low) / (high - low)) * 42;
-const points = series.map((value, i) => `${((200 * i) / Math.max(series.length - 1, 1)).toFixed(1)},${y(value).toFixed(1)}`).join(" ");
+// Positive and negative reviews behind the score, shortened like 2.3M
+const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+const positive = Math.round((game.total_reviews * game.pct_positive) / 100);
+const negative = game.total_reviews - positive;
+
+// A bar split into positive (blue) and negative (red) at a percentage
+const split = (value) => `background: linear-gradient(90deg, ${PRAISE_COLOR} 0 ${value}%, ${COMPLAINT_COLOR} ${value}% 100%)`;
 const changePoints = change === null ? 0 : Math.abs(Math.round(change));
 const color = scoreColor(game.pct_positive);
 ---
 
-<dl class="game-stats" data-reveal>
+<dl class="game-stats" style={`--count-chars: ${formatCount(game.total_reviews).length}`} data-reveal>
   <div class="stat">
     <dt>All-time positive</dt>
     <dd class="stat-big"><span data-count={pct}>{pct}</span><small>%</small></dd>
-    <div class="meter" aria-hidden="true"><i style={`width: ${pct}%; background: ${color}`}></i></div>
+    <div class="meter" aria-hidden="true"><i style={split(game.pct_positive)}></i></div>
+    <div class="stat-scale"><span>{compact.format(positive)} positive</span><span>{compact.format(negative)} negative</span></div>
   </div>
 
   <div class="stat">
     <dt>Steam rating</dt>
-    <dd class="stat-big word" style={`color: ${color}`}>{game.score_desc}</dd>
+    <dd class="stat-big"><span class="stat-word" style={`color: ${color}`}>{game.score_desc}</span></dd>
     <div class="gauge" style={`--gauge-pos: ${pct}%`} aria-hidden="true">
       <div class="gauge-track"><i class="gauge-marker" style={`background: ${color}`}></i></div>
       <div class="gauge-scale"><span>Negative</span><span>Mixed</span><span>Positive</span></div>
@@ -40,17 +42,18 @@ const color = scoreColor(game.pct_positive);
         <span class="delta" style={`color: ${change >= 0 ? PRAISE_COLOR : COMPLAINT_COLOR}`}>{change >= 0 ? "▲" : "▼"} {changePoints} {changePoints === 1 ? "pt" : "pts"}</span>
       )}
     </dd>
-    {series.length > 1 && (
-      <svg class="stat-spark" viewBox="0 0 200 48" aria-hidden="true">
-        <line x1="0" x2="200" y1={y(game.pct_positive)} y2={y(game.pct_positive)} class="spark-guide" />
-        <polyline points={points} pathLength="1" stroke={color} />
-      </svg>
+    {change !== null && (
+      <Fragment>
+        <div class="meter" aria-hidden="true"><i style={split(recent.pct_positive)}></i><b class="meter-tick" style={`left: ${game.pct_positive}%`}></b></div>
+        <div class="stat-scale"><span>{compact.format(recent.reviews)} {recent.reviews === 1 ? "review" : "reviews"}</span><span class="tick-key">{pct}% all-time</span></div>
+      </Fragment>
     )}
   </div>
 
   <div class="stat">
     <dt>English reviews</dt>
-    <dd class="stat-big"><span data-count={game.total_reviews}>{formatCount(game.total_reviews)}</span></dd>
-    <div class="stat-sub">{formatCount(game.sampled_reviews)} sampled for themes</div>
+    <dd class="stat-big"><span class="stat-count" data-count={game.total_reviews}>{formatCount(game.total_reviews)}</span></dd>
+    <div class="meter" aria-hidden="true"><i class="meter-rank" style={`width: ${(100 * (librarySize - rank + 1)) / librarySize}%`}></i></div>
+    <div class="stat-scale"><span title="Rank by number of reviews among the games on this site">#{rank} of {librarySize} games</span><span title="Reviews read to find the themes">{formatCount(game.sampled_reviews)} sampled</span></div>
   </div>
 </dl>

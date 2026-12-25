@@ -1,11 +1,11 @@
 import argparse
 import json
 import pandas as pd
-from fetch import HELPFUL_REVIEWS, HISTORY_REVIEWS, RECENT_DAYS, RECENT_REVIEWS, cache_is_fresh, cache_paths, cached_games
+from fetch import CACHE_DAYS, HELPFUL_REVIEWS, HISTORY_REVIEWS, RECENT_DAYS, RECENT_REVIEWS, cache_is_fresh, cache_paths, cached_games
 from games import GAMES
 from model import RANDOM_SEED
 from pathlib import Path
-from summarize import (DROP_MIN_REVIEWS, DROP_SCORE_POINTS, FLAG_LOOKBACK_MONTHS, SURGE_EXTRA_NEGATIVES, SURGE_NEGATIVE_RATIO,
+from summarize import (COMEBACK_GAIN, COMEBACK_LAUNCH_MONTHS, COMEBACK_LOW_MAX, COMEBACK_MIN_REVIEWS, COMEBACK_MONTHS, COMEBACK_NOW_MIN, DROP_MIN_REVIEWS, DROP_SCORE_POINTS, FLAG_LOOKBACK_MONTHS, SURGE_EXTRA_NEGATIVES, SURGE_NEGATIVE_RATIO,
                        SURGE_SCORE_DROP, build_summary, display_name)
 from themes import FLIP_TO_COMPLAINT, FLIP_TO_PRAISE, PROBLEM_THEMES, THEMES
 from event_reasons import REASONS_FIELD, current_reasons
@@ -119,6 +119,8 @@ def current_settings() -> dict:
         "themes": THEMES, "problem_themes": sorted(PROBLEM_THEMES), "flip_to_complaint": FLIP_TO_COMPLAINT, "flip_to_praise": FLIP_TO_PRAISE,
         "flag_lookback_months": FLAG_LOOKBACK_MONTHS, "surge_negative_ratio": SURGE_NEGATIVE_RATIO, "surge_extra_negatives": SURGE_EXTRA_NEGATIVES,
         "surge_score_drop": SURGE_SCORE_DROP, "drop_min_reviews": DROP_MIN_REVIEWS, "drop_score_points": DROP_SCORE_POINTS,
+        "comeback_months": COMEBACK_MONTHS, "comeback_launch_months": COMEBACK_LAUNCH_MONTHS, "comeback_low_max": COMEBACK_LOW_MAX,
+        "comeback_now_min": COMEBACK_NOW_MIN, "comeback_gain": COMEBACK_GAIN, "comeback_min_reviews": COMEBACK_MIN_REVIEWS,
     }
 
 # Whether the saved settings differ from the current ones, which means every game needs rebuilding
@@ -163,7 +165,7 @@ def flagged_events() -> pd.DataFrame:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Export game summaries as small JSON files for the website.")
     parser.add_argument("appids", type=int, nargs="*", help="app IDs to export (default: every game in games.py)")
-    parser.add_argument("--refresh", action="store_true", help="re-fetch from Steam even when the cache is under 30 days old")
+    parser.add_argument("--refresh", action="store_true", help=f"re-fetch from Steam even when the cache is under {CACHE_DAYS} days old")
     parser.add_argument("--force", action="store_true", help="rebuild every game from its cache, e.g. after retraining the model")
     args = parser.parse_args()
 

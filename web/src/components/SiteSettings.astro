@@ -1,0 +1,69 @@
+---
+import { Monitor, Moon, Settings, Sun } from "lucide-react";
+
+// Each setting as (key, label, choices), with choices as (value, label, icon)
+const settings = [
+  ["theme", "Theme", [["light", "Light", Sun], ["dark", "Dark", Moon], ["system", "System", Monitor]]],
+  ["text", "Text size", [["small", "Small"], ["default", "Default"], ["large", "Large"]]],
+  ["motion", "Animations", [["on", "On"], ["off", "Off"]]],
+];
+---
+
+<div class="site-settings">
+  <button class="settings-toggle" type="button" aria-expanded="false" aria-controls="settings-panel" aria-label="Settings" title="Settings"><Settings aria-hidden="true" /></button>
+  <div class="settings-panel" id="settings-panel">
+    {settings.map(([key, label, choices]) => (
+      <div class="setting" role="group" aria-label={label}>
+        <span class="setting-label">{label}</span>
+        <div class="segmented">
+          {choices.map(([value, name, Icon]) => (
+            <button type="button" data-setting={key} data-value={value}>{Icon && <Icon size={15} aria-hidden="true" />}{name}</button>
+          ))}
+        </div>
+      </div>
+    ))}
+  </div>
+</div>
+
+<script>
+  import { MOTION_EVENT } from "../lib/motion.js";
+
+  const root = document.documentElement;
+  const box = document.querySelector(".site-settings");
+  const toggle = box.querySelector(".settings-toggle");
+  const buttons = box.querySelectorAll("[data-setting]");
+
+  // Highlight the choices in use
+  const mark = () => buttons.forEach((button) => {
+    const on = root.dataset[button.dataset.setting] === button.dataset.value;
+    button.classList.toggle("on", on);
+    button.setAttribute("aria-pressed", String(on));
+  });
+  mark();
+
+  // Apply a choice and remember it in this browser
+  for (const button of buttons) {
+    button.addEventListener("click", () => {
+      const { setting, value } = button.dataset;
+      root.dataset[setting] = value;
+      try { localStorage.setItem(`steamtldr_${setting}`, value); } catch {}
+      mark();
+      if (setting === "motion") dispatchEvent(new Event(MOTION_EVENT));
+      dispatchEvent(new Event("resize"));
+    });
+  }
+
+  // Open and close the menu, also with Escape, a click elsewhere or tabbing out
+  const setOpen = (open) => {
+    box.classList.toggle("open", open);
+    toggle.setAttribute("aria-expanded", String(open));
+  };
+  toggle.addEventListener("click", () => setOpen(!box.classList.contains("open")));
+  addEventListener("click", (event) => { if (!box.contains(event.target)) setOpen(false); });
+  box.addEventListener("focusout", (event) => { if (event.relatedTarget && !box.contains(event.relatedTarget)) setOpen(false); });
+  addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !box.classList.contains("open")) return;
+    setOpen(false);
+    toggle.focus();
+  });
+</script>
